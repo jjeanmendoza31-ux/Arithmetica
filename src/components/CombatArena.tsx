@@ -98,6 +98,8 @@ export function CombatArena({
   const timerRef = useRef<number | null>(null);
   const resolvedRef = useRef(false);
   const seqRef = useRef(0);
+  const timeLeftRef = useRef(0);
+  const handleAnswerRef = useRef<(chosen: number | null) => void>(() => {});
 
   const triggerAnim = useCallback((type: BattleAnimAction) => {
     seqRef.current += 1;
@@ -262,7 +264,7 @@ export function CombatArena({
       const skillDef = SKILL_MAP[activeQuestion.skill];
       if (isCorrect) {
         const isCrit = Math.random() < derived.critChance + skillDef.critBonus;
-        const speedBonus = activeQuestion.timeLimitSec > 0 ? 1 + (timeLeft / activeQuestion.timeLimitSec) * 0.18 : 1;
+        const speedBonus = activeQuestion.timeLimitSec > 0 ? 1 + (timeLeftRef.current / activeQuestion.timeLimitSec) * 0.18 : 1;
         const isAlgebristBonus =
           player.classId === 'algebrist' &&
           (activeQuestion.skill === 'multiplication' || activeQuestion.skill === 'division')
@@ -362,16 +364,18 @@ export function CombatArena({
       player.hp,
       player.soundEnabled,
       player.streak,
-      timeLeft,
       triggerAnim,
       triggerEnemyTurn,
     ]
   );
 
-  // Question countdown timer
+  handleAnswerRef.current = handleAnswer;
+
+  // Question countdown timer (depends ONLY on phase & activeQuestion so it never resets mid-tick)
   useEffect(() => {
     if (phase !== 'QUESTION_ACTIVE' || !activeQuestion) return;
     resolvedRef.current = false;
+    timeLeftRef.current = activeQuestion.timeLimitSec;
     setTimeLeft(activeQuestion.timeLimitSec);
 
     const startAt = Date.now();
@@ -379,14 +383,16 @@ export function CombatArena({
 
     timerRef.current = window.setInterval(() => {
       const remaining = Math.max(0, (durationMs - (Date.now() - startAt)) / 1000);
+      timeLeftRef.current = remaining;
       setTimeLeft(remaining);
       if (remaining <= 0) {
-        handleAnswer(null);
+        clearTimer();
+        handleAnswerRef.current(null);
       }
     }, 60);
 
     return () => clearTimer();
-  }, [phase, activeQuestion, clearTimer, handleAnswer]);
+  }, [phase, activeQuestion, clearTimer]);
 
   // Keyboard shortcuts 1-4 during active math question
   useEffect(() => {
@@ -394,12 +400,12 @@ export function CombatArena({
     const onKey = (e: KeyboardEvent) => {
       const idx = ['1', '2', '3', '4'].indexOf(e.key);
       if (idx !== -1 && activeQuestion.options[idx] !== undefined) {
-        handleAnswer(activeQuestion.options[idx]);
+        handleAnswerRef.current(activeQuestion.options[idx]);
       }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [phase, activeQuestion, handleAnswer]);
+  }, [phase, activeQuestion]);
 
   const startSkill = (skill: MathSkillType) => {
     const def = SKILL_MAP[skill];

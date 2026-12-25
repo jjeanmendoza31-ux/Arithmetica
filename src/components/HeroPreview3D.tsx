@@ -35,33 +35,49 @@ export function HeroPreview3D({ classId, gender }: HeroPreview3DProps) {
   const particlesRef = useRef<BurstParticle[]>([]);
   const sceneRef = useRef<THREE.Scene | null>(null);
 
-  // Trigger a flashy preview attack animation on demand
+  const classIdRef = useRef<CharacterClassId>(classId);
+  classIdRef.current = classId;
+
+  // Trigger a class-signature preview attack animation on demand
   const handlePreviewAttack = () => {
     attackTimerRef.current = 0;
     const scene = sceneRef.current;
     if (!scene) return;
+    const cid = classIdRef.current;
     const color =
-      classId === 'algebrist'
+      cid === 'algebrist'
         ? 0x60a5fa
-        : classId === 'calculist'
+        : cid === 'calculist'
           ? 0x34d399
-          : 0xfbbf24;
-    const pGeo = new THREE.OctahedronGeometry(0.06, 0);
-    for (let i = 0; i < 14; i++) {
+          : cid === 'geometer'
+            ? 0xd4a24c
+            : 0xfbbf24;
+    const pGeo =
+      cid === 'geometer' ? new THREE.OctahedronGeometry(0.08, 0) : new THREE.OctahedronGeometry(0.06, 0);
+    const count = cid === 'calculist' ? 20 : 16;
+    for (let i = 0; i < count; i++) {
       const mat = new THREE.MeshBasicMaterial({
-        color,
+        color: cid === 'vedic_sage' && i % 2 === 0 ? 0xfde047 : color,
         transparent: true,
         opacity: 1,
       });
       const mesh = new THREE.Mesh(pGeo, mat);
-      mesh.position.set(0.25, 1.15, 0.75);
-      const vel = new THREE.Vector3(
-        (Math.random() - 0.5) * 3.4,
-        (Math.random() - 0.15) * 2.8,
-        1.2 + Math.random() * 2.6
-      );
-      scene.add(mesh);
-      particlesRef.current.push({ mesh, vel, life: 0, maxLife: 0.55 + Math.random() * 0.25 });
+      if (cid === 'vedic_sage') {
+        const ang = (i / count) * Math.PI * 2;
+        mesh.position.set(Math.cos(ang) * 0.65, 1.15 + Math.sin(ang) * 0.65, 0.2);
+        const vel = new THREE.Vector3(Math.cos(ang) * 2.2, Math.sin(ang) * 2.2 + 0.6, 1.6);
+        scene.add(mesh);
+        particlesRef.current.push({ mesh, vel, life: 0, maxLife: 0.72 });
+      } else {
+        mesh.position.set(cid === 'calculist' ? 0 : 0.25, 1.15, 0.72);
+        const vel = new THREE.Vector3(
+          (Math.random() - 0.5) * (cid === 'calculist' ? 4.4 : 3.2),
+          (Math.random() - 0.1) * 2.8,
+          1.4 + Math.random() * 2.6
+        );
+        scene.add(mesh);
+        particlesRef.current.push({ mesh, vel, life: 0, maxLife: 0.55 + Math.random() * 0.25 });
+      }
     }
   };
 
@@ -158,11 +174,12 @@ export function HeroPreview3D({ classId, gender }: HeroPreview3DProps) {
       }
 
       const hero = heroRef.current;
+      const cid = classIdRef.current;
       if (hero) {
         hero.root.rotation.y = yawRef.current;
         if (hero.orbital) {
-          hero.orbital.rotation.z += dt * 1.4;
-          hero.orbital.rotation.y += dt * 0.9;
+          hero.orbital.rotation.z += dt * (attackTimerRef.current >= 0 ? 5.5 : 1.4);
+          hero.orbital.rotation.y += dt * (attackTimerRef.current >= 0 ? 3.5 : 0.9);
         }
         if (hero.cape) {
           hero.cape.rotation.x = 0.14 + Math.sin(elapsed * 2.2) * 0.05;
@@ -171,35 +188,96 @@ export function HeroPreview3D({ classId, gender }: HeroPreview3DProps) {
         if (attackTimerRef.current >= 0) {
           attackTimerRef.current += dt;
           const t = attackTimerRef.current;
-          if (t < 0.22) {
-            // Anticipation windup
-            const p = t / 0.22;
-            hero.bodyPivot.position.z = -0.22 * p;
-            hero.rightArm.rotation.x = -0.6 - 1.5 * p;
-            hero.bodyPivot.rotation.y = -0.35 * p;
-          } else if (t < 0.42) {
-            // Explosive strike swing
-            const p = (t - 0.22) / 0.2;
-            hero.bodyPivot.position.z = -0.22 + 0.85 * p;
-            hero.bodyPivot.position.y = Math.sin(p * Math.PI) * 0.26;
-            hero.rightArm.rotation.x = -2.1 + 3.2 * p;
-            hero.bodyPivot.rotation.y = -0.35 + 0.72 * p;
-          } else if (t < 0.78) {
-            // Smooth settle back
-            const p = (t - 0.42) / 0.36;
-            hero.bodyPivot.position.z = THREE.MathUtils.lerp(0.63, 0, p);
-            hero.bodyPivot.position.y = 0;
-            hero.rightArm.rotation.x = THREE.MathUtils.lerp(1.1, classId === 'vedic_sage' ? -0.85 : 0, p);
-            hero.bodyPivot.rotation.y = THREE.MathUtils.lerp(0.37, 0, p);
+          if (cid === 'geometer') {
+            // Heavy shield-bash forward + overhead sword slam
+            if (t < 0.24) {
+              const p = t / 0.24;
+              hero.leftArm.rotation.x = -1.4 * p;
+              hero.rightArm.rotation.x = -2.2 * p;
+              hero.bodyPivot.position.z = -0.18 * p;
+            } else if (t < 0.46) {
+              const p = (t - 0.24) / 0.22;
+              hero.bodyPivot.position.z = -0.18 + 0.78 * p;
+              hero.rightArm.rotation.x = -2.2 + 3.4 * p;
+              hero.leftArm.rotation.x = -1.4 + 0.9 * p;
+            } else if (t < 0.85) {
+              const p = (t - 0.46) / 0.39;
+              hero.bodyPivot.position.z = THREE.MathUtils.lerp(0.6, 0, p);
+              hero.rightArm.rotation.x = THREE.MathUtils.lerp(1.2, -0.2, p);
+              hero.leftArm.rotation.x = THREE.MathUtils.lerp(-0.5, -0.55, p);
+            } else {
+              attackTimerRef.current = -1;
+            }
+          } else if (cid === 'algebrist') {
+            // Graceful floating staff cast
+            if (t < 0.75) {
+              const p = t / 0.75;
+              hero.bodyPivot.position.y = Math.sin(p * Math.PI) * 0.26;
+              hero.rightArm.rotation.x = -0.45 - Math.sin(p * Math.PI) * 1.45;
+              hero.leftArm.rotation.x = -0.25 - Math.sin(p * Math.PI) * 0.9;
+            } else {
+              attackTimerRef.current = -1;
+            }
+          } else if (cid === 'calculist') {
+            // Acrobatic twin-dagger X-slash
+            if (t < 0.16) {
+              const p = t / 0.16;
+              hero.bodyPivot.position.y = -0.15 * p;
+              hero.bodyPivot.rotation.x = 0.28 * p;
+            } else if (t < 0.44) {
+              const p = (t - 0.16) / 0.28;
+              hero.bodyPivot.position.z = 0.52 * Math.sin(p * Math.PI);
+              hero.bodyPivot.rotation.y = (p < 0.5 ? 0.6 : -0.6) * Math.sin(p * Math.PI * 2);
+              hero.rightArm.rotation.x = -2.1 + 3.4 * p;
+              hero.leftArm.rotation.x = 1.2 - 3.3 * p;
+            } else if (t < 0.76) {
+              const p = (t - 0.44) / 0.32;
+              hero.bodyPivot.position.y = THREE.MathUtils.lerp(0.18, 0, p);
+              hero.bodyPivot.rotation.set(THREE.MathUtils.lerp(0.28, 0.12, p), 0, 0);
+            } else {
+              attackTimerRef.current = -1;
+            }
           } else {
-            attackTimerRef.current = -1;
-            hero.bodyPivot.position.set(0, 0, 0);
-            hero.bodyPivot.rotation.set(0, 0, 0);
-            hero.rightArm.rotation.x = classId === 'vedic_sage' ? -0.85 : 0;
+            // Vedic Sage serene levitation + unfolding mudra
+            if (t < 0.85) {
+              const p = t / 0.85;
+              hero.bodyPivot.position.y = 0.14 + Math.sin(p * Math.PI) * 0.38;
+              hero.rightArm.rotation.x = -0.88 - Math.sin(p * Math.PI) * 1.2;
+              hero.leftArm.rotation.x = -0.52 - Math.sin(p * Math.PI) * 1.1;
+              hero.bodyPivot.rotation.y = Math.sin(p * Math.PI * 2) * 0.22;
+            } else {
+              attackTimerRef.current = -1;
+            }
           }
         } else {
-          // Calm idle breathing
-          hero.bodyPivot.position.y = Math.sin(elapsed * 2.4) * 0.032;
+          // Class-appropriate calm idle stance
+          const baseY = cid === 'vedic_sage' ? 0.14 : 0;
+          hero.bodyPivot.position.y = THREE.MathUtils.damp(
+            hero.bodyPivot.position.y,
+            baseY + Math.sin(elapsed * 2.4) * 0.036,
+            6,
+            dt
+          );
+          hero.bodyPivot.position.z = THREE.MathUtils.damp(hero.bodyPivot.position.z, 0, 8, dt);
+          hero.bodyPivot.rotation.x = THREE.MathUtils.damp(
+            hero.bodyPivot.rotation.x,
+            cid === 'calculist' ? 0.12 : 0,
+            8,
+            dt
+          );
+          hero.bodyPivot.rotation.y = THREE.MathUtils.damp(hero.bodyPivot.rotation.y, 0, 8, dt);
+          hero.rightArm.rotation.x = THREE.MathUtils.damp(
+            hero.rightArm.rotation.x,
+            cid === 'vedic_sage' ? -0.85 : cid === 'algebrist' ? -0.4 : 0,
+            8,
+            dt
+          );
+          hero.leftArm.rotation.x = THREE.MathUtils.damp(
+            hero.leftArm.rotation.x,
+            cid === 'geometer' ? -0.52 : cid === 'vedic_sage' ? -0.45 : 0,
+            8,
+            dt
+          );
           hero.head.rotation.y = Math.sin(elapsed * 1.1) * 0.08;
         }
       }

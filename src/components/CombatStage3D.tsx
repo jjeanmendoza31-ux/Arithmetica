@@ -4,25 +4,24 @@ import type {
   CharacterClassId,
   CharacterGender,
   MapId,
-  MathSkillType,
   MonsterArchetype,
 } from '../game/types';
 import { buildHero3D, buildMonster3D, type HeroRig, type MonsterRig } from '../game/three/models';
+import { buildCombatRealm3D } from '../game/three/realms';
+import {
+  applyClassIdlePose,
+  hideAllSkillVfx,
+  stepClassSkillAnimation,
+  type BattleAnimAction,
+  type SkillVfxRefs,
+} from '../game/three/skillAnimations';
 import {
   createAfterDrawScheduler,
-  createArenaFloorTexture,
   createStudioRenderer,
   disposeHierarchy,
 } from '../game/three/stage';
 
-export type BattleAnimAction =
-  | 'idle'
-  | MathSkillType
-  | 'vedic'
-  | 'enemy_attack'
-  | 'heal'
-  | 'victory'
-  | 'defeat';
+export type { BattleAnimAction };
 
 export interface CombatAnimEvent {
   seq: number;
@@ -56,44 +55,6 @@ interface RingWave {
 const _camTarget = new THREE.Vector3();
 const _camGoal = new THREE.Vector3();
 
-const REALM_STYLE: Record<
-  MapId,
-  { bg: number; floorBase: string; ringHex: string; symbol: string; pillarHex: number; keyHex: number }
-> = {
-  addition_meadow: {
-    bg: 0x1c2c24,
-    floorBase: '#2F4633',
-    ringHex: '#E6BD6A',
-    symbol: '+',
-    pillarHex: 0xa89f8d,
-    keyHex: 0xfff0cc,
-  },
-  subtraction_canyon: {
-    bg: 0x2b1712,
-    floorBase: '#693422',
-    ringHex: '#F3B469',
-    symbol: '−',
-    pillarHex: 0x9b5a3c,
-    keyHex: 0xffd7b0,
-  },
-  multiplication_citadel: {
-    bg: 0x102326,
-    floorBase: '#1C3F44',
-    ringHex: '#D4A24C',
-    symbol: '×',
-    pillarHex: 0x35585e,
-    keyHex: 0xd9f2ff,
-  },
-  division_abyss: {
-    bg: 0x0e1226,
-    floorBase: '#1E2547',
-    ringHex: '#C4B5FD',
-    symbol: '÷',
-    pillarHex: 0x424a78,
-    keyHex: 0xe3dcff,
-  },
-};
-
 export function CombatStage3D({
   mapId,
   classId,
@@ -109,16 +70,20 @@ export function CombatStage3D({
   vedicReadyRef.current = vedicReady;
 
   const animQueueRef = useRef<CombatAnimEvent>({ seq: 0, type: 'idle' });
-  const activeAnimRef = useRef<{ type: BattleAnimAction; t: number; impactFired: boolean }>({
+  const activeAnimRef = useRef<{
+    type: BattleAnimAction;
+    t: number;
+    flags: number;
+  }>({
     type: 'idle',
     t: 0,
-    impactFired: false,
+    flags: 0,
   });
 
   useEffect(() => {
     if (animEvent.seq !== animQueueRef.current.seq) {
       animQueueRef.current = animEvent;
-      activeAnimRef.current = { type: animEvent.type, t: 0, impactFired: false };
+      activeAnimRef.current = { type: animEvent.type, t: 0, flags: 0 };
     }
   }, [animEvent]);
 
@@ -126,14 +91,11 @@ export function CombatStage3D({
     const container = mountRef.current;
     if (!container) return;
 
-    const style = REALM_STYLE[mapId];
     const scene = new THREE.Scene();
-    scene.background = new THREE.Color(style.bg);
-    scene.fog = new THREE.FogExp2(style.bg, 0.055);
 
     const w = Math.max(300, container.clientWidth || 900);
     const h = Math.max(220, container.clientHeight || 360);
-    const camera = new THREE.PerspectiveCamera(36, w / h, 0.1, 60);
+    const camera = new THREE.PerspectiveCamera(36, w / h, 0.1, 80);
     const defaultCamPos = new THREE.Vector3(0, 2.75, 8.8);
     camera.position.copy(defaultCamPos);
     camera.lookAt(0, 1.15, 0);
@@ -149,12 +111,15 @@ export function CombatStage3D({
     renderer.domElement.addEventListener('webglcontextlost', onLost);
     renderer.domElement.addEventListener('webglcontextrestored', onRestored);
 
-    // Warm/Cool 3-point studio lighting
-    const hemi = new THREE.HemisphereLight(0xc8daff, 0x241d2e, 0.9);
+    const realm = buildCombatRealm3D(mapId, scene, isSoftwareGl, maxAniso);
+    scene.background = new THREE.Color(realm.bgHex);
+    scene.fog = new THREE.FogExp2(realm.bgHex, realm.fogDensity);
+
+    const hemi = new THREE.HemisphereLight(realm.hemiSky, realm.hemiGround, realm.hemiIntensity);
     scene.add(hemi);
 
-    const key = new THREE.DirectionalLight(style.keyHex, 2.15);
-    key.position.set(4.5, 8.2, 5.2);
+    const key = new THREE.DirectionalLight(realm.keyColor, realm.keyIntensity);
+    key.position.set(...realm.keyPos);
     key.castShadow = !isSoftwareGl;
     key.shadow.mapSize.set(1024, 1024);
     key.shadow.camera.left = -7;
@@ -165,64 +130,10 @@ export function CombatStage3D({
     key.shadow.normalBias = 0.02;
     scene.add(key);
 
-    const rim = new THREE.DirectionalLight(0x88b4ff, 0.9);
+    const rim = new THREE.DirectionalLight(realm.rimColor, realm.rimIntensity);
     rim.position.set(-5, 4.2, -5.5);
     scene.add(rim);
 
-    // Extended natural horizon ground (never floating in empty void)
-    const ground = new THREE.Mesh(
-      new THREE.CircleGeometry(32, 48),
-      new THREE.MeshStandardMaterial({ color: style.bg, roughness: 0.95, metalness: 0.02 })
-    );
-    ground.rotation.x = -Math.PI / 2;
-    ground.position.y = -0.14;
-    ground.receiveShadow = true;
-    scene.add(ground);
-
-    // Carved circular brass-inlaid battle courtyard
-    const arenaTex = createArenaFloorTexture(style.floorBase, style.ringHex, style.symbol, maxAniso);
-    const courtyard = new THREE.Mesh(
-      new THREE.CylinderGeometry(5.6, 5.95, 0.16, 48),
-      [
-        new THREE.MeshStandardMaterial({ color: 0x262936, roughness: 0.72, metalness: 0.25 }),
-        new THREE.MeshStandardMaterial({ map: arenaTex, roughness: 0.62, metalness: 0.18 }),
-        new THREE.MeshStandardMaterial({ color: 0x161822, roughness: 0.85, metalness: 0.1 }),
-      ]
-    );
-    courtyard.position.y = -0.08;
-    courtyard.receiveShadow = true;
-    scene.add(courtyard);
-
-    // Surrounding carved architectural pillars & warm lanterns
-    const pillarMat = new THREE.MeshStandardMaterial({ color: style.pillarHex, roughness: 0.78, metalness: 0.12 });
-    const brassMat = new THREE.MeshStandardMaterial({ color: 0xd4a24c, roughness: 0.28, metalness: 0.84 });
-    const lanternMat = new THREE.MeshStandardMaterial({
-      color: 0xffe4a1,
-      emissive: 0xf59e0b,
-      emissiveIntensity: 1.2,
-      roughness: 0.2,
-    });
-    for (let i = 0; i < 6; i++) {
-      const a = Math.PI * 0.14 + (i / 5) * Math.PI * 0.72 + Math.PI; // semicircular backdrop
-      const px = Math.cos(a) * 6.4;
-      const pz = Math.sin(a) * 5.6 - 0.8;
-      const pHeight = 2.6 + (i % 2) * 1.1;
-      const col = new THREE.Mesh(new THREE.CylinderGeometry(0.28, 0.36, pHeight, 10), pillarMat);
-      col.position.set(px, pHeight / 2 - 0.12, pz);
-      col.castShadow = !isSoftwareGl;
-      col.receiveShadow = true;
-      scene.add(col);
-
-      const cap = new THREE.Mesh(new THREE.CylinderGeometry(0.42, 0.32, 0.18, 10), brassMat);
-      cap.position.set(px, pHeight - 0.04, pz);
-      scene.add(cap);
-
-      const flame = new THREE.Mesh(new THREE.OctahedronGeometry(0.16, 0), lanternMat);
-      flame.position.set(px, pHeight + 0.24, pz);
-      scene.add(flame);
-    }
-
-    // Build articulated Hero (left, facing +X toward enemy) & Monster (right, facing -X toward hero)
     const HERO_HOME_X = -2.55;
     const ENEMY_HOME_X = 2.55;
 
@@ -236,56 +147,118 @@ export function CombatStage3D({
     enemy.root.rotation.y = -Math.PI * 0.44;
     scene.add(enemy.root);
 
-    // VFX reusable groups (projectiles, beams, slash arc, Vedic mandala)
-    const slashArc = new THREE.Mesh(
-      new THREE.TorusGeometry(1.35, 0.09, 8, 28, Math.PI * 0.85),
-      new THREE.MeshBasicMaterial({
-        color: 0xfb923c,
-        transparent: true,
-        opacity: 0,
-        side: THREE.DoubleSide,
-      })
-    );
-    slashArc.visible = false;
-    scene.add(slashArc);
+    // Reusable class-aware VFX kit
+    const makeSlashArc = (hex: number) => {
+      const m = new THREE.Mesh(
+        new THREE.TorusGeometry(1.35, 0.095, 8, 28, Math.PI * 0.88),
+        new THREE.MeshBasicMaterial({
+          color: hex,
+          transparent: true,
+          opacity: 0,
+          side: THREE.DoubleSide,
+          depthWrite: false,
+        })
+      );
+      m.visible = false;
+      scene.add(m);
+      return m;
+    };
+
+    const slashArcA = makeSlashArc(0xfb923c);
+    const slashArcB = makeSlashArc(0x34d399);
 
     const beamMesh = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.18, 0.32, 5.4, 16, 1, true),
+      new THREE.CylinderGeometry(0.18, 0.34, 5.4, 16, 1, true),
       new THREE.MeshBasicMaterial({
         color: 0xfde047,
         transparent: true,
         opacity: 0,
         side: THREE.DoubleSide,
+        depthWrite: false,
       })
     );
     beamMesh.rotation.z = Math.PI / 2;
     beamMesh.visible = false;
     scene.add(beamMesh);
 
+    const skyBeamMesh = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.28, 0.44, 5.2, 16, 1, true),
+      new THREE.MeshBasicMaterial({
+        color: 0xc084fc,
+        transparent: true,
+        opacity: 0,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+      })
+    );
+    skyBeamMesh.visible = false;
+    scene.add(skyBeamMesh);
+
+    const enemyHalo = new THREE.Mesh(
+      new THREE.TorusGeometry(0.92, 0.06, 8, 36),
+      new THREE.MeshBasicMaterial({
+        color: 0xfbbf24,
+        transparent: true,
+        opacity: 0,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+      })
+    );
+    enemyHalo.visible = false;
+    scene.add(enemyHalo);
+
     const projGroup = new THREE.Group();
-    const orbGeo = new THREE.SphereGeometry(0.2, 14, 12);
-    const orbA = new THREE.Mesh(orbGeo, new THREE.MeshBasicMaterial({ color: 0x60a5fa }));
-    const orbB = new THREE.Mesh(orbGeo, new THREE.MeshBasicMaterial({ color: 0x93c5fd }));
-    projGroup.add(orbA, orbB);
+    const orbGeo = classId === 'geometer' ? new THREE.OctahedronGeometry(0.22, 0) : new THREE.SphereGeometry(0.19, 14, 12);
+    const projOrbs: THREE.Mesh[] = [0x60a5fa, 0x93c5fd, 0x34d399, 0xfbbf24].map((hex) => {
+      const m = new THREE.Mesh(orbGeo, new THREE.MeshBasicMaterial({ color: hex }));
+      projGroup.add(m);
+      return m;
+    });
     projGroup.visible = false;
     scene.add(projGroup);
 
-    // Giant Vedic Sacred Geometry Mandala behind Hero during Sutra Overdrive
+    // Layered sacred Vedic mandala
     const vedicMandala = new THREE.Group();
     const mMat = new THREE.MeshBasicMaterial({
       color: 0xfde047,
       transparent: true,
       opacity: 0.9,
       side: THREE.DoubleSide,
+      depthWrite: false,
     });
-    const mOuter = new THREE.Mesh(new THREE.TorusGeometry(1.45, 0.04, 8, 48), mMat);
-    const mTri1 = new THREE.Mesh(new THREE.TorusGeometry(1.18, 0.035, 6, 3), mMat);
-    const mTri2 = new THREE.Mesh(new THREE.TorusGeometry(1.18, 0.035, 6, 3), mMat);
+    const mOuter = new THREE.Mesh(new THREE.TorusGeometry(1.52, 0.042, 8, 48), mMat);
+    const mMid = new THREE.Mesh(new THREE.TorusGeometry(1.06, 0.028, 8, 36), mMat);
+    const mTri1 = new THREE.Mesh(new THREE.TorusGeometry(1.26, 0.036, 6, 3), mMat);
+    const mTri2 = new THREE.Mesh(new THREE.TorusGeometry(1.26, 0.036, 6, 3), mMat);
     mTri2.rotation.z = Math.PI;
-    vedicMandala.add(mOuter, mTri1, mTri2);
+    vedicMandala.add(mOuter, mMid, mTri1, mTri2);
     vedicMandala.position.set(HERO_HOME_X, 1.35, -0.35);
     vedicMandala.visible = false;
     scene.add(vedicMandala);
+
+    // Spinning polyhedron geometric cage (Geometer / Algebrist Ultimate)
+    const cageGroup = new THREE.Group();
+    const cageMat = new THREE.MeshBasicMaterial({
+      color: 0xfbbf24,
+      wireframe: true,
+      transparent: true,
+      opacity: 0.85,
+    });
+    cageGroup.add(new THREE.Mesh(new THREE.IcosahedronGeometry(1.12, 0), cageMat));
+    cageGroup.visible = false;
+    scene.add(cageGroup);
+
+    const vfx: SkillVfxRefs = {
+      slashArcA,
+      slashArcB,
+      beamMesh,
+      skyBeamMesh,
+      enemyHalo,
+      projGroup,
+      projOrbs,
+      vedicMandala,
+      cageGroup,
+    };
 
     const particles: Particle[] = [];
     const rings: RingWave[] = [];
@@ -365,13 +338,19 @@ export function CombatStage3D({
     };
     window.addEventListener('resize', onResize);
 
+    const flashEnemy = (amt: number, hex: number) =>
+      setFlash(enemy.hitFlashMaterials, enemy.baseEmissives, amt, hex);
+    const flashHero = (amt: number, hex: number) =>
+      setFlash(hero.hitFlashMaterials, hero.baseEmissives, amt, hex);
+
     const tick = () => {
       const now = performance.now();
       const dt = Math.min(0.05, (now - lastTime) / 1000);
       lastTime = now;
       elapsed += dt;
 
-      // Ambient rotations
+      realm.tick(elapsed, dt);
+
       if (hero.orbital) {
         hero.orbital.rotation.z += dt * 1.8;
         hero.orbital.rotation.y += dt * 1.1;
@@ -389,221 +368,69 @@ export function CombatStage3D({
         enemy.rightAppendage.rotation.z = -0.25 - flap;
       }
 
-      // Hero Vedic Ready aura ring
       const auraMat = hero.auraRing.material as THREE.MeshBasicMaterial;
       auraMat.opacity = vedicReadyRef.current ? 0.52 + Math.sin(elapsed * 5) * 0.2 : 0;
       hero.auraRing.rotation.z += dt * 1.2;
 
-      // Reset subtle baseline
       _camGoal.copy(defaultCamPos);
       _camTarget.set(0, 1.15, 0);
 
       const act = activeAnimRef.current;
 
       if (act.type === 'idle') {
-        hero.bodyPivot.position.y = defeatedState ? -0.35 : Math.sin(elapsed * 2.5) * 0.04;
-        hero.bodyPivot.position.x = THREE.MathUtils.damp(hero.bodyPivot.position.x, 0, 8, dt);
+        hideAllSkillVfx(vfx);
         hero.root.position.x = THREE.MathUtils.damp(hero.root.position.x, HERO_HOME_X, 8, dt);
-        hero.rightArm.rotation.x = THREE.MathUtils.damp(
-          hero.rightArm.rotation.x,
-          classId === 'vedic_sage' ? -0.85 : 0,
-          8,
-          dt
-        );
-        hero.leftArm.rotation.x = THREE.MathUtils.damp(
-          hero.leftArm.rotation.x,
-          classId === 'vedic_sage' ? -0.45 : 0,
-          8,
-          dt
-        );
-        hero.bodyPivot.rotation.x = defeatedState ? 0.35 : 0;
+        hero.root.rotation.y = THREE.MathUtils.damp(hero.root.rotation.y, Math.PI * 0.44, 10, dt);
+        applyClassIdlePose(classId, hero, elapsed, dt, defeatedState);
         if (!victoryState) {
           enemy.root.position.x = THREE.MathUtils.damp(enemy.root.position.x, ENEMY_HOME_X, 8, dt);
           enemy.bodyPivot.position.y = enemy.hoverBaseY + Math.sin(elapsed * 2.8 + 1) * 0.09;
           enemy.bodyPivot.rotation.z = THREE.MathUtils.damp(enemy.bodyPivot.rotation.z, 0, 8, dt);
+          enemy.bodyPivot.rotation.y = THREE.MathUtils.damp(enemy.bodyPivot.rotation.y, 0, 8, dt);
         }
-        setFlash(hero.hitFlashMaterials, hero.baseEmissives, 0);
-        setFlash(enemy.hitFlashMaterials, enemy.baseEmissives, 0);
+        flashHero(0, 0xffffff);
+        flashEnemy(0, 0xffffff);
       } else {
         act.t += dt;
         const t = act.t;
+        const triggerOnce = (slot: number, fn: () => void) => {
+          const bit = 1 << slot;
+          if ((act.flags & bit) === 0) {
+            act.flags |= bit;
+            fn();
+          }
+        };
 
-        if (act.type === 'addition') {
-          // Sprint forward + leaping slash + golden starburst
-          if (t < 0.28) {
-            const p = t / 0.28;
-            hero.root.position.x = THREE.MathUtils.lerp(HERO_HOME_X, 1.05, p * p);
-            hero.bodyPivot.position.y = Math.sin(p * Math.PI) * 0.42;
-            hero.rightArm.rotation.x = -2.2 * p;
-            hero.leftLeg.rotation.x = Math.sin(p * Math.PI * 2) * 0.6;
-            hero.rightLeg.rotation.x = -Math.sin(p * Math.PI * 2) * 0.6;
-          } else if (t < 0.48) {
-            const p = (t - 0.28) / 0.2;
-            hero.rightArm.rotation.x = -2.2 + 3.4 * p;
-            if (!act.impactFired) {
-              act.impactFired = true;
-              shake = 0.22;
-              spawnBurst(new THREE.Vector3(ENEMY_HOME_X - 0.2, 1.15, 0), 0x34d399, 22, 4.5);
-              spawnBurst(new THREE.Vector3(ENEMY_HOME_X - 0.2, 1.15, 0), 0xfde047, 12, 3.6);
-              spawnShockwave(new THREE.Vector3(ENEMY_HOME_X, 0.08, 0), 0x34d399, 2.8);
-            }
-            enemy.root.position.x = ENEMY_HOME_X + Math.sin(p * Math.PI) * 0.55;
-            enemy.bodyPivot.rotation.z = -Math.sin(p * Math.PI) * 0.28;
-            setFlash(enemy.hitFlashMaterials, enemy.baseEmissives, 1 - p, 0x6ee7b7);
-          } else if (t < 0.92) {
-            const p = (t - 0.48) / 0.44;
-            hero.root.position.x = THREE.MathUtils.lerp(1.05, HERO_HOME_X, p);
-            hero.rightArm.rotation.x = THREE.MathUtils.lerp(1.2, classId === 'vedic_sage' ? -0.85 : 0, p);
-            hero.leftLeg.rotation.x = 0;
-            hero.rightLeg.rotation.x = 0;
-            enemy.root.position.x = THREE.MathUtils.lerp(ENEMY_HOME_X + 0.1, ENEMY_HOME_X, p);
-            setFlash(enemy.hitFlashMaterials, enemy.baseEmissives, 0);
-          } else {
-            act.type = 'idle';
-          }
-        } else if (act.type === 'subtraction') {
-          // Low dash + sweeping orange crescent slash arc
-          if (t < 0.24) {
-            const p = t / 0.24;
-            hero.root.position.x = THREE.MathUtils.lerp(HERO_HOME_X, 1.25, p);
-            hero.bodyPivot.position.y = -0.18 * Math.sin(p * Math.PI);
-            hero.rightArm.rotation.x = -1.6 * p;
-            hero.bodyPivot.rotation.y = -0.5 * p;
-          } else if (t < 0.56) {
-            const p = (t - 0.24) / 0.32;
-            hero.bodyPivot.rotation.y = -0.5 + 1.15 * p;
-            hero.rightArm.rotation.x = -1.6 + 2.9 * p;
-            slashArc.visible = true;
-            slashArc.position.set(ENEMY_HOME_X - 0.15, 1.15, 0.2);
-            slashArc.rotation.set(0.25, 0, -0.6 + p * 2.4);
-            slashArc.scale.setScalar(0.85 + p * 0.55);
-            (slashArc.material as THREE.MeshBasicMaterial).color.setHex(0xf97316);
-            (slashArc.material as THREE.MeshBasicMaterial).opacity = Math.sin(p * Math.PI);
-            if (!act.impactFired) {
-              act.impactFired = true;
-              shake = 0.28;
-              spawnBurst(new THREE.Vector3(ENEMY_HOME_X, 1.15, 0), 0xf97316, 26, 5.2);
-              spawnShockwave(new THREE.Vector3(ENEMY_HOME_X, 1.1, 0), 0xfdba74, 3.0, true);
-            }
-            enemy.root.position.x = ENEMY_HOME_X + Math.sin(p * Math.PI) * 0.72;
-            enemy.bodyPivot.rotation.z = -Math.sin(p * Math.PI) * 0.34;
-            setFlash(enemy.hitFlashMaterials, enemy.baseEmissives, 1 - p, 0xfb923c);
-          } else if (t < 0.96) {
-            slashArc.visible = false;
-            const p = (t - 0.56) / 0.4;
-            hero.root.position.x = THREE.MathUtils.lerp(1.25, HERO_HOME_X, p);
-            hero.bodyPivot.rotation.y = THREE.MathUtils.lerp(0.65, 0, p);
-            setFlash(enemy.hitFlashMaterials, enemy.baseEmissives, 0);
-          } else {
-            slashArc.visible = false;
-            act.type = 'idle';
-          }
-        } else if (act.type === 'multiplication') {
-          // Cast twin spiraling sapphire energy bolts + expanding shockwave
-          if (t < 0.62) {
-            const p = t / 0.62;
-            hero.rightArm.rotation.x = -1.45;
-            projGroup.visible = true;
-            const px = THREE.MathUtils.lerp(HERO_HOME_X + 0.65, ENEMY_HOME_X, p);
-            projGroup.position.set(px, 1.2 + Math.sin(p * Math.PI) * 0.5, 0);
-            projGroup.rotation.x += dt * 16;
-            orbA.position.set(0, Math.sin(p * 18) * 0.35, Math.cos(p * 18) * 0.35);
-            orbB.position.set(0, -Math.sin(p * 18) * 0.35, -Math.cos(p * 18) * 0.35);
-          } else if (t < 0.96) {
-            projGroup.visible = false;
-            const p = (t - 0.62) / 0.34;
-            if (!act.impactFired) {
-              act.impactFired = true;
-              shake = 0.32;
-              spawnBurst(new THREE.Vector3(ENEMY_HOME_X, 1.15, 0), 0x60a5fa, 32, 5.8);
-              spawnShockwave(new THREE.Vector3(ENEMY_HOME_X, 0.12, 0), 0x60a5fa, 4.0);
-              spawnShockwave(new THREE.Vector3(ENEMY_HOME_X, 1.15, 0), 0x93c5fd, 3.2, true);
-            }
-            enemy.root.position.x = ENEMY_HOME_X + Math.sin(p * Math.PI) * 0.85;
-            setFlash(enemy.hitFlashMaterials, enemy.baseEmissives, 1 - p, 0x93c5fd);
-          } else {
-            projGroup.visible = false;
-            setFlash(enemy.hitFlashMaterials, enemy.baseEmissives, 0);
-            act.type = 'idle';
-          }
-        } else if (act.type === 'division') {
-          // Blazing violet lance beam piercing right through the monster
-          if (t < 0.25) {
-            const p = t / 0.25;
-            hero.rightArm.rotation.x = -2.2 * p;
-            hero.bodyPivot.position.y = 0.18 * p;
-          } else if (t < 0.72) {
-            const p = (t - 0.25) / 0.47;
-            beamMesh.visible = true;
-            beamMesh.position.set(0.25, 1.25, 0);
-            beamMesh.scale.set(0.55 + Math.sin(p * Math.PI) * 0.9, 1, 0.55 + Math.sin(p * Math.PI) * 0.9);
-            const bm = beamMesh.material as THREE.MeshBasicMaterial;
-            bm.color.setHex(0xc084fc);
-            bm.opacity = Math.sin(p * Math.PI) * 0.92;
-            if (!act.impactFired) {
-              act.impactFired = true;
-              shake = 0.36;
-              spawnBurst(new THREE.Vector3(ENEMY_HOME_X, 1.25, 0), 0xc084fc, 34, 6.2);
-              spawnShockwave(new THREE.Vector3(ENEMY_HOME_X, 1.25, 0), 0xe9d5ff, 3.6, true);
-            }
-            enemy.root.position.x = ENEMY_HOME_X + Math.sin(p * Math.PI) * 0.95;
-            enemy.bodyPivot.rotation.z = -Math.sin(p * Math.PI) * 0.38;
-            setFlash(enemy.hitFlashMaterials, enemy.baseEmissives, 1 - p, 0xd8b4fe);
-          } else if (t < 1.05) {
-            beamMesh.visible = false;
-            setFlash(enemy.hitFlashMaterials, enemy.baseEmissives, 0);
-            hero.bodyPivot.position.y = THREE.MathUtils.damp(hero.bodyPivot.position.y, 0, 10, dt);
-          } else {
-            beamMesh.visible = false;
-            act.type = 'idle';
-          }
-        } else if (act.type === 'vedic') {
-          // FULL CINEMATIC VEDIC ULTIMATE: Push-in camera + levitate + golden mandala + colossal beam!
-          vedicMandala.visible = true;
-          vedicMandala.rotation.z += dt * 4.5;
-          vedicMandala.position.set(HERO_HOME_X, hero.bodyPivot.position.y + 1.35, -0.35);
-
-          if (t < 0.58) {
-            const p = t / 0.58;
-            _camGoal.set(-0.6, 2.3, 6.8);
-            _camTarget.set(-0.4, 1.3, 0);
-            hero.bodyPivot.position.y = p * 0.58;
-            hero.rightArm.rotation.x = -2.4 * p;
-            hero.leftArm.rotation.x = -1.9 * p;
-            vedicMandala.scale.setScalar(0.2 + p * 1.15);
-            if (Math.random() < 0.6) {
-              spawnBurst(new THREE.Vector3(HERO_HOME_X, 1.2, 0), 0xfde047, 1, 2.5, -2.5);
-            }
-          } else if (t < 1.28) {
-            const p = (t - 0.58) / 0.7;
-            _camGoal.set(0.3, 2.5, 7.6);
-            beamMesh.visible = true;
-            beamMesh.position.set(0.35, 1.32, 0);
-            beamMesh.scale.set(1.6 + Math.sin(p * Math.PI) * 1.4, 1.05, 1.6 + Math.sin(p * Math.PI) * 1.4);
-            const bm = beamMesh.material as THREE.MeshBasicMaterial;
-            bm.color.setHex(0xfde047);
-            bm.opacity = Math.sin(p * Math.PI);
-            if (!act.impactFired) {
-              act.impactFired = true;
-              shake = 0.55;
-              spawnBurst(new THREE.Vector3(ENEMY_HOME_X, 1.25, 0), 0xfde047, 50, 7.5);
-              spawnBurst(new THREE.Vector3(ENEMY_HOME_X, 1.25, 0), 0xffffff, 22, 5.5);
-              spawnShockwave(new THREE.Vector3(ENEMY_HOME_X, 0.14, 0), 0xfbbf24, 5.4);
-              spawnShockwave(new THREE.Vector3(ENEMY_HOME_X, 1.25, 0), 0xfef08a, 4.4, true);
-              spawnShockwave(new THREE.Vector3(HERO_HOME_X, 0.14, 0), 0xfbbf24, 3.8);
-            }
-            enemy.root.position.x = ENEMY_HOME_X + Math.sin(p * Math.PI) * 1.35;
-            enemy.bodyPivot.rotation.z = -Math.sin(p * Math.PI) * 0.55;
-            setFlash(enemy.hitFlashMaterials, enemy.baseEmissives, Math.sin(p * Math.PI), 0xfef08a);
-          } else if (t < 1.75) {
-            beamMesh.visible = false;
-            const p = (t - 1.28) / 0.47;
-            vedicMandala.scale.setScalar(THREE.MathUtils.lerp(1.35, 0.01, p));
-            hero.bodyPivot.position.y = THREE.MathUtils.lerp(0.58, 0, p);
-            setFlash(enemy.hitFlashMaterials, enemy.baseEmissives, 0);
-          } else {
-            beamMesh.visible = false;
-            vedicMandala.visible = false;
+        if (
+          act.type === 'addition' ||
+          act.type === 'subtraction' ||
+          act.type === 'multiplication' ||
+          act.type === 'division' ||
+          act.type === 'vedic'
+        ) {
+          const done = stepClassSkillAnimation(act.type, {
+            classId,
+            hero,
+            enemy,
+            vfx,
+            heroHomeX: HERO_HOME_X,
+            enemyHomeX: ENEMY_HOME_X,
+            t,
+            dt,
+            elapsed,
+            camGoal: _camGoal,
+            camTarget: _camTarget,
+            triggerOnce,
+            setShake: (amt) => {
+              shake = Math.max(shake, amt);
+            },
+            spawnBurst,
+            spawnShockwave,
+            flashEnemy,
+            flashHero,
+          });
+          if (done) {
+            hideAllSkillVfx(vfx);
             act.type = 'idle';
           }
         } else if (act.type === 'enemy_attack') {
@@ -613,42 +440,39 @@ export function CombatStage3D({
             enemy.bodyPivot.position.y = enemy.hoverBaseY + Math.sin(p * Math.PI) * 0.48;
           } else if (t < 0.52) {
             const p = (t - 0.28) / 0.24;
-            if (!act.impactFired) {
-              act.impactFired = true;
+            triggerOnce(0, () => {
               shake = 0.28;
               spawnBurst(new THREE.Vector3(HERO_HOME_X + 0.25, 1.15, 0), 0xf87171, 22, 4.6);
               spawnShockwave(new THREE.Vector3(HERO_HOME_X, 0.1, 0), 0xef4444, 2.8);
-            }
+            });
             hero.root.position.x = HERO_HOME_X - Math.sin(p * Math.PI) * 0.58;
             hero.bodyPivot.rotation.z = Math.sin(p * Math.PI) * 0.24;
-            hero.leftArm.rotation.x = -1.2;
-            setFlash(hero.hitFlashMaterials, hero.baseEmissives, 1 - p, 0xef4444);
+            hero.leftArm.rotation.x = classId === 'geometer' ? -1.45 : -1.2;
+            flashHero(1 - p, 0xef4444);
           } else if (t < 0.92) {
             const p = (t - 0.52) / 0.4;
             enemy.root.position.x = THREE.MathUtils.lerp(-0.75, ENEMY_HOME_X, p);
             hero.root.position.x = THREE.MathUtils.lerp(HERO_HOME_X - 0.1, HERO_HOME_X, p);
             hero.bodyPivot.rotation.z = 0;
-            setFlash(hero.hitFlashMaterials, hero.baseEmissives, 0);
+            flashHero(0, 0xef4444);
           } else {
             act.type = 'idle';
           }
         } else if (act.type === 'heal') {
-          if (!act.impactFired) {
-            act.impactFired = true;
+          triggerOnce(0, () => {
             spawnBurst(new THREE.Vector3(HERO_HOME_X, 0.45, 0), 0x34d399, 24, 2.4, -4.5);
             spawnShockwave(new THREE.Vector3(HERO_HOME_X, 0.12, 0), 0x34d399, 3.2);
-          }
-          setFlash(hero.hitFlashMaterials, hero.baseEmissives, Math.max(0, 1 - t / 0.65) * 0.55, 0x34d399);
+          });
+          flashHero(Math.max(0, 1 - t / 0.65) * 0.55, 0x34d399);
           if (t > 0.72) {
-            setFlash(hero.hitFlashMaterials, hero.baseEmissives, 0);
+            flashHero(0, 0x34d399);
             act.type = 'idle';
           }
         } else if (act.type === 'victory') {
           victoryState = true;
-          if (!act.impactFired) {
-            act.impactFired = true;
+          triggerOnce(0, () => {
             spawnBurst(new THREE.Vector3(ENEMY_HOME_X, 1.0, 0), 0xfde047, 42, 6.2);
-          }
+          });
           const p = Math.min(1, t / 0.9);
           enemy.bodyPivot.scale.setScalar(Math.max(0.01, 1 - p));
           enemy.bodyPivot.position.y = enemy.hoverBaseY - p * 0.8;
@@ -661,7 +485,6 @@ export function CombatStage3D({
         }
       }
 
-      // Smooth camera damping + micro-shake on impact
       camera.position.x = THREE.MathUtils.damp(camera.position.x, _camGoal.x, 5, dt);
       camera.position.y = THREE.MathUtils.damp(camera.position.y, _camGoal.y, 5, dt);
       camera.position.z = THREE.MathUtils.damp(camera.position.z, _camGoal.z, 5, dt);
@@ -672,7 +495,6 @@ export function CombatStage3D({
       }
       camera.lookAt(_camTarget);
 
-      // Update 3D particles
       for (let i = particles.length - 1; i >= 0; i--) {
         const p = particles[i];
         p.life += dt;
@@ -691,7 +513,6 @@ export function CombatStage3D({
         }
       }
 
-      // Update expanding shockwave rings
       for (let i = rings.length - 1; i >= 0; i--) {
         const r = rings[i];
         r.life += dt;
