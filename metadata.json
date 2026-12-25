@@ -1,0 +1,6 @@
+{
+  "name": "Arithmetica",
+  "description": "A math-themed turn-based MMORPG with character classes, scaling skill questions, Vedic math ultimate combos, level-gated realms, and attribute leveling.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

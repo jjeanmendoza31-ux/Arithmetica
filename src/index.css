@@ -1,0 +1,108 @@
+@import "tailwindcss";
+
+@theme {
+  --font-display: "Cinzel", Georgia, serif;
+  --font-sans: "Plus Jakarta Sans", system-ui, -apple-system, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+}
+
+@layer base {
+  body {
+    font-family: var(--font-sans);
+    background-color: #121624;
+    color: #f5f1e6;
+    overflow-x: hidden;
+  }
+
+  h1, h2, .font-display {
+    font-family: var(--font-display);
+  }
+
+  .tabular-nums {
+    font-variant-numeric: tabular-nums;
+  }
+}
+
+@keyframes floatSlow {
+  0%, 100% { transform: translateY(0px); }
+  50% { transform: translateY(-6px); }
+}
+
+@keyframes hitShake {
+  0%, 100% { transform: translateX(0); }
+  20% { transform: translateX(-8px) rotate(-1.5deg); }
+  45% { transform: translateX(7px) rotate(1.5deg); }
+  70% { transform: translateX(-4px); }
+}
+
+@keyframes lungeRight {
+  0% { transform: translateX(0) scale(1); }
+  40% { transform: translateX(28px) scale(1.06); }
+  100% { transform: translateX(0) scale(1); }
+}
+
+@keyframes lungeLeft {
+  0% { transform: translateX(0) scale(1); }
+  40% { transform: translateX(-28px) scale(1.06); }
+  100% { transform: translateX(0) scale(1); }
+}
+
+@keyframes popUp {
+  0% { opacity: 0; transform: translate(-50%, 8px) scale(0.85); }
+  20% { opacity: 1; transform: translate(-50%, -12px) scale(1.1); }
+  80% { opacity: 1; transform: translate(-50%, -32px) scale(1); }
+  100% { opacity: 0; transform: translate(-50%, -48px) scale(0.95); }
+}
+
+@keyframes mandalaSpin {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
+
+@keyframes pulseRing {
+  0% { transform: scale(0.95); opacity: 0.7; }
+  70% { transform: scale(1.22); opacity: 0; }
+  100% { transform: scale(1.22); opacity: 0; }
+}
+
+.animate-float-slow {
+  animation: floatSlow 3.4s ease-in-out infinite;
+}
+
+.animate-hit-shake {
+  animation: hitShake 0.36s cubic-bezier(0.36, 0.07, 0.19, 0.97);
+}
+
+.animate-lunge-right {
+  animation: lungeRight 0.35s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.animate-lunge-left {
+  animation: lungeLeft 0.35s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.animate-pop-up {
+  animation: popUp 1.05s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+.animate-mandala-spin {
+  animation: mandalaSpin 22s linear infinite;
+}
+
+.animate-pulse-ring {
+  animation: pulseRing 2.1s ease-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-float-slow,
+  .animate-hit-shake,
+  .animate-lunge-right,
+  .animate-lunge-left,
+  .animate-mandala-spin,
+  .animate-pulse-ring {
+    animation: none !important;
+  }
+  .animate-pop-up {
+    animation-duration: 0.4s;
+  }
+}
